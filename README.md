@@ -215,6 +215,16 @@ of that, these changes come from [Fractal](https://github.com/dfdx047/Fractal), 
   so they're not thrown away and built again in game.
 - **Flush-to-zero on Android.** Tiny floating point values are rounded to zero like on the Wii U and on PC builds.
 
+Build 33 adds three small fixes:
+
+- **Shader cache fix (from Fractal).** When the saved shader cache grew, Cemu could write part of its index into the
+  wrong place. A damaged cache can use gigabytes of memory at startup, or treat every saved pipeline as broken and
+  build them all again. Damaged entries in an existing cache are now dropped when it opens.
+- **Lighter texture loading (from Fractal).** The texture upload buffer is no longer cleared before every texture
+  is decoded into it, which saves a memory clear on the graphics thread each time a texture loads.
+- **Sound accuracy (from official Cemu).** Surround multi-channel voices go to the right speakers, the GamePad's
+  remix check looks at the right setting, and Wii Remote speaker effects are accepted.
+
 ### Multi-core fixes (build 25 and later)
 
 Fixes for **CPU mode: Multi-core recompiler**, where the three emulated Wii U CPU cores run on separate threads at the

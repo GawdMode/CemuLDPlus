@@ -2247,6 +2247,28 @@ index 15fd66e0..85c581dc 100644
  	ShaderVkThreadPool.s_compilationQueueMutex.lock();
  	bool isStillQueued = m_compilationState.hasState(COMPILATION_STATE::QUEUED);
  	if (isStillQueued)
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VKRMemoryManager.h b/src/Cafe/HW/Latte/Renderer/Vulkan/VKRMemoryManager.h
+index b81b65ea..0e784bde 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/VKRMemoryManager.h
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/VKRMemoryManager.h
+@@ -264,6 +264,9 @@ public:
+ 	// texture upload buffer
+ 	void* TextureUploadBufferAcquire(uint32 size)
+ 	{
++		// the buffer only grows: Cemu cleared it on release, so resize() zero-filled the whole image again before every
++		// decode, a memset of the decoded size on the GPU thread. The decoders write every byte of their image
++		// (tools/neon_tests/texdecode_split_test checks that)
+ 		if (m_textureUploadBuffer.size() < size)
+ 			m_textureUploadBuffer.resize(size);
+ 
+@@ -273,7 +276,6 @@ public:
+ 	void TextureUploadBufferRelease(uint8* mem)
+ 	{
+ 		cemu_assert_debug(m_textureUploadBuffer.data() == mem);
+-		m_textureUploadBuffer.clear();
+ 	}
+ 
+ 	VKRSynchronizedRingAllocator& getStagingAllocator() { return m_stagingBuffer; }; // allocator for texture/attribute/uniform uploads
 diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h
 index ee85f720..9df17e22 100644
 --- a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h
@@ -3365,7 +3387,7 @@ index 00ceff9e..38a57263 100644
  		std::queue<std::array<uint8, 32>> m_queries;
  	};
 diff --git a/src/Cafe/OS/libs/snd_core/ax.h b/src/Cafe/OS/libs/snd_core/ax.h
-index cd187fa4..43505613 100644
+index cd187fa4..49f781ae 100644
 --- a/src/Cafe/OS/libs/snd_core/ax.h
 +++ b/src/Cafe/OS/libs/snd_core/ax.h
 @@ -255,11 +255,14 @@ namespace snd_core
@@ -3384,7 +3406,23 @@ index cd187fa4..43505613 100644
  
  	sint32 AXSetDeviceUpsampleStage(sint32 device, int upsampleStage);
  	sint32 AXGetDeviceUpsampleStage(sint32 device, uint32be* upsampleStage);
-@@ -391,6 +394,18 @@ namespace snd_core
+@@ -291,13 +294,14 @@ namespace snd_core
+ 	void AXOut_SubmitTVFrame(sint32 frameIndex);
+ 	void AXOut_SubmitDRCFrame(sint32 frameIndex);
+ 
+-	sint32 AXGetDeviceMode(sint32 device);
++	sint32 AXGetDeviceModeInternal(sint32 device);
+ 
+ 	extern uint32 numProcessedFrames;
+ 
+ 	// AUX
+ 
+ 	void AXAux_Init();
++	void AXAux_ResetRMTCallbacks(bool resetContext);
+ 
+ 	void AXAux_Process();
+ 	
+@@ -391,6 +395,18 @@ namespace snd_core
  	void AXOut_reset();
  	void AXOut_update();
  
@@ -3403,8 +3441,82 @@ index cd187fa4..43505613 100644
  	COSModule* GetModuleSndCore1();
  	COSModule* GetModuleSndCore2();
  }
+diff --git a/src/Cafe/OS/libs/snd_core/ax_aux.cpp b/src/Cafe/OS/libs/snd_core/ax_aux.cpp
+index 46b22aa1..513ea1c1 100644
+--- a/src/Cafe/OS/libs/snd_core/ax_aux.cpp
++++ b/src/Cafe/OS/libs/snd_core/ax_aux.cpp
+@@ -21,6 +21,9 @@ namespace snd_core
+ 	MPTR __AXAuxTVCallbackFunc[AX_AUX_BUS_COUNT];
+ 	MPTR __AXAuxTVCallbackUserParam[AX_AUX_BUS_COUNT];
+ 
++	MPTR __AXAuxRMTCallbackFunc[AX_AUX_BUS_COUNT * 4]; // 4 Wii Remotes
++	MPTR __AXAuxRMTCallbackUserParam[AX_AUX_BUS_COUNT * 4];
++
+ 	struct AUXTVBuffer
+ 	{
+ 		sint32be _buf[AX_AUX_FRAME_COUNT * AX_TV_CHANNEL_COUNT * AX_AUX_BUS_COUNT * AX_SAMPLES_MAX];
+@@ -133,6 +136,10 @@ namespace snd_core
+ 		memset(__AXAuxDRCCallbackUserParam, 0, sizeof(__AXAuxDRCCallbackUserParam));
+ 		memset(__AXOldAuxDRCCallbackFunc, 0, sizeof(__AXOldAuxDRCCallbackFunc));
+ 		memset(__AXOldAuxDRCCallbackUserParam, 0, sizeof(__AXOldAuxDRCCallbackUserParam));
++
++		memset(__AXAuxRMTCallbackFunc, 0, sizeof(__AXAuxRMTCallbackFunc));
++		memset(__AXAuxRMTCallbackUserParam, 0, sizeof(__AXAuxRMTCallbackUserParam));
++
+ 		// init aux return volume
+ 		__AXTVAuxReturnVolume[0] = 0x8000;
+ 		__AXTVAuxReturnVolume[1] = 0x8000;
+@@ -153,12 +160,13 @@ namespace snd_core
+ 		}
+ 		else if (device == AX_DEV_DRC)
+ 		{
+-			__AXAuxDRCCallbackFunc[auxBusIndex + deviceIndex * 3] = funcMPTR;
+-			__AXAuxDRCCallbackUserParam[auxBusIndex + deviceIndex * 3] = userParam;
++			__AXAuxDRCCallbackFunc[auxBusIndex + deviceIndex * AX_AUX_BUS_COUNT] = funcMPTR;
++			__AXAuxDRCCallbackUserParam[auxBusIndex + deviceIndex * AX_AUX_BUS_COUNT] = userParam;
+ 		}
+ 		else if (device == AX_DEV_RMT)
+ 		{
+-			cemu_assert_debug(false);
++			__AXAuxRMTCallbackFunc[auxBusIndex + deviceIndex * AX_AUX_BUS_COUNT] = funcMPTR;
++			__AXAuxRMTCallbackUserParam[auxBusIndex + deviceIndex * AX_AUX_BUS_COUNT] = userParam;
+ 		}
+ 		return 0;
+ 	}
+@@ -177,14 +185,13 @@ namespace snd_core
+ 		}
+ 		else if (device == AX_DEV_DRC)
+ 		{
+-			*funcPtrOut = __AXAuxDRCCallbackFunc[auxBusIndex + deviceIndex * 3];
+-			*contextPtrOut = __AXAuxDRCCallbackUserParam[auxBusIndex + deviceIndex * 3];
++			*funcPtrOut = __AXAuxDRCCallbackFunc[auxBusIndex + deviceIndex * AX_AUX_BUS_COUNT];
++			*contextPtrOut = __AXAuxDRCCallbackUserParam[auxBusIndex + deviceIndex * AX_AUX_BUS_COUNT];
+ 		}
+ 		else if (device == AX_DEV_RMT)
+ 		{
+-			cemu_assert_debug(false);
+-			*funcPtrOut = MPTR_NULL;
+-			*contextPtrOut = MPTR_NULL;
++			*funcPtrOut = __AXAuxRMTCallbackFunc[auxBusIndex + deviceIndex * AX_AUX_BUS_COUNT];
++			*contextPtrOut = __AXAuxRMTCallbackUserParam[auxBusIndex + deviceIndex * AX_AUX_BUS_COUNT];
+ 		}
+ 		return 0;
+ 	}
+diff --git a/src/Cafe/OS/libs/snd_core/ax_exports.cpp b/src/Cafe/OS/libs/snd_core/ax_exports.cpp
+index 8c154f0b..4d0b99d9 100644
+--- a/src/Cafe/OS/libs/snd_core/ax_exports.cpp
++++ b/src/Cafe/OS/libs/snd_core/ax_exports.cpp
+@@ -192,7 +192,7 @@ namespace snd_core
+ 		cemuLog_log(LogType::SoundAPI, "AXGetDeviceMode({})", hCPU->gpr[3]);
+ 		ppcDefineParamS32(device, 0);
+ 		ppcDefineParamU32BEPtr(mode, 1);
+-		*mode = AXGetDeviceMode(device);
++		*mode = AXGetDeviceModeInternal(device);
+ 		osLib_returnFromFunction(hCPU, 0);
+ 	}
+ 
 diff --git a/src/Cafe/OS/libs/snd_core/ax_ist.cpp b/src/Cafe/OS/libs/snd_core/ax_ist.cpp
-index 85bc3dd3..b6451d4b 100644
+index 85bc3dd3..6b3805ff 100644
 --- a/src/Cafe/OS/libs/snd_core/ax_ist.cpp
 +++ b/src/Cafe/OS/libs/snd_core/ax_ist.cpp
 @@ -606,6 +606,7 @@ namespace snd_core
@@ -3415,6 +3527,15 @@ index 85bc3dd3..b6451d4b 100644
  		if (AXVoiceProtection_IsProtectedByAnyThread(vpb))
  		{
  			// if voice is currently protected, dont sync remaining flags
+@@ -956,7 +957,7 @@ namespace snd_core
+ 		for (uint32 i = 0; i < g_remix_matrices.GetCount(); ++i)
+ 		{
+ 			const auto& entry = g_remix_matrices[i];
+-			if (entry.deviceEntry[1].channelIn == __AXFinalMixCBStructDRC->numChannelInput && entry.deviceEntry[1].channelOut == __AXOutDRCOutputChannelCount && !entry.deviceEntry[0].matrix.IsNull())
++			if (entry.deviceEntry[1].channelIn == __AXFinalMixCBStructDRC->numChannelInput && entry.deviceEntry[1].channelOut == __AXOutDRCOutputChannelCount && !entry.deviceEntry[1].matrix.IsNull())
+ 			{
+ 				AXIst_ApplyDeviceRemix((sint32be*)__AXDRCBuffer48.GetPtr(), entry.deviceEntry[1].matrix.GetPtr(), __AXFinalMixCBStructDRC->numChannelInput, __AXOutDRCOutputChannelCount, AX_SAMPLES_PER_3MS_48KHZ);
+ 				break;
 @@ -1042,14 +1043,14 @@ namespace snd_core
  
  	CafeStaticVar<coreinit::OSMessage> _queueFrameMsg{g_sndStaticData};
@@ -3493,10 +3614,39 @@ index 487eed7e..d132d4bb 100644
  	}
  
  	// mix audio generated from voice into main bus and aux buses
+diff --git a/src/Cafe/OS/libs/snd_core/ax_multivoice.cpp b/src/Cafe/OS/libs/snd_core/ax_multivoice.cpp
+index f1aae9db..bb12063c 100644
+--- a/src/Cafe/OS/libs/snd_core/ax_multivoice.cpp
++++ b/src/Cafe/OS/libs/snd_core/ax_multivoice.cpp
+@@ -177,11 +177,13 @@ namespace snd_core
+ 			cemuLog_log(LogType::APIErrors, "AXSetMultiVoiceDeviceMix: MultiVoice {} has invalid channel count ({})", MEMPTR(mv), mv->channelCount);
+ 			return 0;
+ 		}
++		constexpr sint32 outputChannels[AX_TV_CHANNEL_COUNT] = {0, 1, 5, 4, 2, 3}; // multi voice uses a different channel order
+ 		for (auto voiceChannel = 0; voiceChannel < mv->channelCount; ++voiceChannel)
+ 		{
+ 			std::array<std::array<AXCHMIX2, AX_BUS_COUNT>, AX_TV_CHANNEL_COUNT> mix{};
+-			mix[voiceChannel][busIndex].vol = vol;
+-			mix[voiceChannel][busIndex].delta = delta;
++			sint32 outputChannel = outputChannels[voiceChannel];
++			mix[outputChannel][busIndex].vol = vol;
++			mix[outputChannel][busIndex].delta = delta;
+ 			const auto res = AXSetVoiceDeviceMix(mv->voice[voiceChannel], deviceType, deviceIndex, &mix[0][0]);
+ 			if (res != 0)
+ 				return res;
 diff --git a/src/Cafe/OS/libs/snd_core/ax_out.cpp b/src/Cafe/OS/libs/snd_core/ax_out.cpp
-index 0d9d930f..0087e4f0 100644
+index 0d9d930f..1eab558d 100644
 --- a/src/Cafe/OS/libs/snd_core/ax_out.cpp
 +++ b/src/Cafe/OS/libs/snd_core/ax_out.cpp
+@@ -72,7 +72,7 @@ namespace snd_core
+ 		}
+ 	}
+ 
+-	sint32 AXGetDeviceMode(sint32 device)
++	sint32 AXGetDeviceModeInternal(sint32 device)
+ 	{
+ 		if (device == AX_DEV_TV || device == AX_DEV_DRC || device == AX_DEV_RMT)
+ 			return __AXMode[device];
 @@ -215,86 +215,202 @@ namespace snd_core
  		return nullptr;
  	}
@@ -3858,7 +4008,7 @@ index 0d9d930f..0087e4f0 100644
  	}
  
 diff --git a/src/Cafe/OS/libs/snd_core/ax_voice.cpp b/src/Cafe/OS/libs/snd_core/ax_voice.cpp
-index 80d3eda8..ca77a6e2 100644
+index 80d3eda8..7b6f7976 100644
 --- a/src/Cafe/OS/libs/snd_core/ax_voice.cpp
 +++ b/src/Cafe/OS/libs/snd_core/ax_voice.cpp
 @@ -117,7 +117,7 @@ namespace snd_core
@@ -3943,6 +4093,23 @@ index 80d3eda8..ca77a6e2 100644
  			return -2;
  		MPTR currentThreadMPTR = memory_getVirtualOffsetFromPointer(coreinit::OSGetCurrentThread());
  		if (__AXVoiceProtection[index].threadMPTR == currentThreadMPTR)
+@@ -577,7 +581,6 @@ namespace snd_core
+ 		}
+ 		else if (device == AX_DEV_RMT)
+ 		{
+-			cemu_assert_debug(false);
+ 			channelCount = AX_RMT_CHANNEL_COUNT;
+ 			voiceMix = internal->deviceMixRMT + deviceIndex * (AX_BUS_COUNT * AX_RMT_CHANNEL_COUNT);
+ 			deviceMixMask = internal->deviceMixMaskRMT + deviceIndex * AX_BUS_COUNT;
+@@ -613,7 +616,7 @@ namespace snd_core
+ 		std::array<std::array<AXCHMIX2, AX_BUS_COUNT>, 6> deviceMix {};
+ 		uint32 busCount;
+ 		uint32 channelCount;
+-		if (AXGetDeviceMode(AX_DEV_TV) == AX_MODE_STEREO)
++		if (AXGetDeviceModeInternal(AX_DEV_TV) == AX_MODE_STEREO)
+ 		{
+ 			busCount = 4;
+ 			channelCount = 2;
 diff --git a/src/Cafe/OS/libs/snd_user/snd_user.cpp b/src/Cafe/OS/libs/snd_user/snd_user.cpp
 index 0f3bd732..5288675c 100644
 --- a/src/Cafe/OS/libs/snd_user/snd_user.cpp
@@ -4159,6 +4326,87 @@ index 76df08c1..e6a3fbc1 100644
  }
  
  uint16be* SwkbdGetInputFormString()
+diff --git a/src/Cemu/FileCache/FileCache.cpp b/src/Cemu/FileCache/FileCache.cpp
+index 820115d6..dd672a2f 100644
+--- a/src/Cemu/FileCache/FileCache.cpp
++++ b/src/Cemu/FileCache/FileCache.cpp
+@@ -216,6 +216,28 @@ FileCache* FileCache::_OpenExisting(const fs::path& path, bool compareExtraVersi
+ 		delete fileCache;
+ 		return nullptr;
+ 	}
++	// drop entries that point outside the file (caches damaged by the old file table relocation bug): reading one allocated
++	// its whole bogus size. Freed entries are rewritten with the next file table update
++	const uint64 fileLength = fileCache->fileStream->GetSize();
++	uint32 droppedEntries = 0;
++	for (uint32 i = 0; i < fileTableEntryCount; i++)
++	{
++		FileTableEntry& entry = fileCache->fileTableEntries[i];
++		if (entry.name1 == FILECACHE_FILETABLE_FREE_NAME && entry.name2 == FILECACHE_FILETABLE_FREE_NAME)
++			continue;
++		if (fileCache->dataOffset + entry.fileOffset + (uint64)entry.fileSize <= fileLength && entry.fileOffset <= fileLength)
++			continue;
++		if (entry.name1 == FILECACHE_FILETABLE_NAME1 && entry.name2 == FILECACHE_FILETABLE_NAME2)
++			continue;
++		entry.name1 = FILECACHE_FILETABLE_FREE_NAME;
++		entry.name2 = FILECACHE_FILETABLE_FREE_NAME;
++		entry.fileOffset = 0;
++		entry.fileSize = 0;
++		entry.flags = FileTableEntry::FLAGS::FLAG_NONE;
++		droppedEntries++;
++	}
++	if (droppedEntries)
++		cemuLog_log(LogType::Force, "\"{}\": dropped {} damaged file table entries", _pathToUtf8(path), droppedEntries);
+ 	return fileCache;
+ }
+ 
+@@ -316,6 +338,11 @@ bool _uncompressFileData(const uint8* rawData, size_t rawSize, std::vector<uint8
+ 	Bytef* compressedInput = (Bytef*)rawData + 4;
+ 	uLongf compressedLen = (uLongf)(rawSize - 4);
+ 	uLongf uncompressedLen = fileSize;
++	if (fileSize > 64 * 1024 * 1024) // a damaged size prefix would otherwise allocate up to 4 GB; cache files are far smaller
++	{
++		dataOut.clear();
++		return false;
++	}
+ 	dataOut.resize(fileSize);
+ 	int zret = uncompress2(dataOut.data(), &uncompressedLen, compressedInput, &compressedLen);
+ 	if (zret != Z_OK)
+@@ -466,11 +493,20 @@ void FileCache::_addFileInternal(uint64 name1, uint64 name2, const uint8* fileDa
+     fileStream->Flush();
+ #endif
+ 	// write file table entry
+-	fileStream->SetPosition(this->dataOffset + this->fileTableOffset + (uint64)(sizeof(FileTableEntry)*entryIndex));
+-	fileStream->writeData(this->fileTableEntries + entryIndex, sizeof(FileTableEntry));
++	// when the file table itself is being relocated (fileCache_updateFiletable), this->fileTableOffset still points at the
++	// old table until the caller updates it, and the new table may overlap the freed old one: writing the entry there put the
++	// table's own entry in the middle of the new table (a garbage entry with a ~4 GB size that later ran the app out of
++	// memory at boot). The table data written above already holds the updated entry, so there is nothing else to write
++	// (fix from Fractal 9b3dde81)
++	const bool isFileTable = name1 == FILECACHE_FILETABLE_NAME1 && name2 == FILECACHE_FILETABLE_NAME2;
++	if (!isFileTable)
++	{
++		fileStream->SetPosition(this->dataOffset + this->fileTableOffset + (uint64)(sizeof(FileTableEntry)*entryIndex));
++		fileStream->writeData(this->fileTableEntries + entryIndex, sizeof(FileTableEntry));
+ #ifdef __APPLE__
+-    fileStream->Flush();
++		fileStream->Flush();
+ #endif
++	}
+ 	if (isCompressed)
+ 		free(rawData);
+ }
+@@ -513,6 +549,11 @@ void FileCache::AddFileAsync(const FileName& name, const uint8* fileData, sint32
+ 
+ bool FileCache::_getFileDataInternal(const FileTableEntry* entry, std::vector<uint8>& dataOut)
+ {
++	if (this->dataOffset + entry->fileOffset + (uint64)entry->fileSize > fileStream->GetSize())
++	{
++		dataOut.clear();
++		return false;
++	}
+ 	std::vector<uint8> rawData(entry->fileSize);
+ 
+ 	fileStream->SetPosition(this->dataOffset + entry->fileOffset);
 diff --git a/src/Common/ExceptionHandler/ExceptionHandler.cpp b/src/Common/ExceptionHandler/ExceptionHandler.cpp
 index 4223eaa1..38da9be9 100644
 --- a/src/Common/ExceptionHandler/ExceptionHandler.cpp
