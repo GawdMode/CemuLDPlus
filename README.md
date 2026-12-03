@@ -11,6 +11,8 @@ An **unofficial** build of [SSimco's Cemu for Android](https://github.com/SSimco
   version, plus some speedups ported from [Fractal](https://github.com/dfdx047/Fractal). See *Performance* below.
 - **Its own icon (build 32):** a red brick on a blue vortex, so it's easy to tell apart from regular Cemu on your
   home screen.
+- **Frame generation (build 34):** a smoother picture with Lossless Scaling's frame generation, for example 30 FPS
+  shown as 60. You need your own copy of Lossless Scaling. See *Frame generation* below.
 
 Everything else matches SSimco's Android Cemu, including the built-in emulated Toy Pad.
 
@@ -84,6 +86,45 @@ From build 16 the lighting fix also works with the community **Resolution** grap
 Shadows are drawn at the higher resolution too, so they get sharper. Higher resolutions need more GPU power: if the
 game slows down, try **1600x900**, or go back to **1280x720 (Default)**. If lighting looks wrong at a higher
 resolution, please open an [Issue](../../issues) with your log.
+
+## Frame generation (smoother picture)
+
+From build 34, Cemu LD+ can add generated in-between frames so the game looks smoother than it runs. It uses the
+frame generation of [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/), a paid
+Windows app. Its shaders are not included here: you point Cemu LD+ at `Lossless.dll` from your own copy. The DLL
+is only read, never run.
+
+**Setup (once):**
+
+1. On your Windows PC, open Steam, right-click **Lossless Scaling** → **Manage** → **Browse local files**, and copy
+   `Lossless.dll` to your device (USB cable, cloud drive, anything that works for you).
+2. In Cemu LD+, open **Settings → Graphics settings → Frame generation (Lossless Scaling)** and tap
+   **Select Lossless.dll**. It checks the file and says *Installed*.
+3. Turn on **Enable frame generation**.
+
+**Recommended for LEGO Dimensions:**
+
+- Turn **off** the *LEGO Dimensions → Mods → 60FPS* graphic pack, so the game holds a steady 30 FPS.
+- Use **Frame multiplier 2x** (with *Target frame rate* on *Fixed multiplier*) for 60 FPS on screen.
+- To change it while playing, open the in-game menu (the back button): the frame generation controls are there.
+
+Good to know:
+
+- It only applies to the main (TV) screen, and it turns on VSync while active, because the screen paces the
+  generated frames.
+- It adds a little input delay, and fast-moving edges can smear a bit. That's how frame generation works.
+- If the game slows down with it on, try **Motion estimation resolution 50%** first. If it still feels heavy, lower
+  the Resolution graphic pack (for example to 1600x900) and use an upscale filter, below.
+- The log shows how it's doing: look for lines starting with `[FrameGen]`, which list the frame rate on screen and
+  how many of those frames were generated.
+
+### Upscale filters: AMD FSR 1 and Snapdragon GSR
+
+**Settings → Graphics settings → Upscale filter** now also offers **AMD FSR 1**, **Snapdragon GSR** and
+**Snapdragon GSR EdgeDir**, with a **sharpness** slider. They only do something when the game renders at a lower
+resolution than your screen (for example the Resolution pack at 1600x900 or 1280x720 on a 1080p screen): they
+upscale more sharply than the default filter. At 1920x1080 on a 1080p screen there's nothing to upscale, so they
+have no effect. Snapdragon GSR is made for phone GPUs like the Thor's and is the cheapest of the three.
 
 ## Toy Pad on the second screen (dual-screen devices)
 
@@ -225,6 +266,24 @@ Build 33 adds three small fixes:
 - **Sound accuracy (from official Cemu).** Surround multi-channel voices go to the right speakers, the GamePad's
   remix check looks at the right setting, and Wii Remote speaker effects are accepted.
 
+### Frame generation, upscale filters and fixes (build 34 and later)
+
+Ported from [Cemu Plus](https://github.com/danielcamilo1/cemu-plus) by danielcamilo1:
+
+- **Frame generation.** The Lossless Scaling frame generation pipeline (originally
+  [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk), ported to an emulator by
+  [Eden](https://git.eden-emu.dev/eden-emu/eden) / [Eden Duo](https://github.com/igawa6/eden-duo)) runs in Cemu's
+  Vulkan renderer. Each finished TV frame is copied out of the swapchain, the optical flow passes run on it, and the
+  generated frames are presented before the real one with FIFO presentation. It needs Vulkan memory model, float16
+  and null descriptor support; the log says `frame generation (Lossless Scaling) support: supported` when the driver
+  has them.
+- **FSR 1 and Snapdragon GSR.** FSR runs EASU into an intermediate image and RCAS sharpening from it at output
+  resolution; GSR is a single pass.
+- **Games picked with the Android file picker are read with `pread`.** Before, the game file was read through a
+  stream that stayed broken after one failed or interrupted read, and every later read of that file returned
+  nothing, so the game worked with stale data.
+- **Four times as many Vulkan descriptors.** Turnip drivers could run out of them in some games.
+
 ### Multi-core fixes (build 25 and later)
 
 Fixes for **CPU mode: Multi-core recompiler**, where the three emulated Wii U CPU cores run on separate threads at the
@@ -299,6 +358,13 @@ this repo.
 - [Android port](https://github.com/SSimco/Cemu) by SSimco
 - Recompiler speedups, the Turnip fence fix, the precompiled pipeline fix and a few other fixes ported from
   [Fractal](https://github.com/dfdx047/Fractal) by dfdx047 (MPL-2.0)
+- Frame generation, the FSR 1 / Snapdragon GSR filters, the file picker read fix and the larger descriptor pool
+  ported from [Cemu Plus](https://github.com/danielcamilo1/cemu-plus) by danielcamilo1. The frame generation code
+  comes from [Eden](https://git.eden-emu.dev/eden-emu/eden) / [Eden Duo](https://github.com/igawa6/eden-duo) and
+  [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) (GPL-3.0-or-later)
+- [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) by THS, whose frame generation
+  shaders are read from your own `Lossless.dll` (not included here)
+- AMD FidelityFX Super Resolution 1 (MIT) and Qualcomm Snapdragon Game Super Resolution 1 (BSD-3-Clause)
 - Lighting fix by GawdMode
 - Figure pictures (downloaded on your device, not included here) from the
   [LEGO-Dimensions-NFC](https://github.com/skylandersNFC/LEGO-Dimensions-NFC) community collection (Chteupnin's assets)
@@ -310,6 +376,10 @@ this repo.
   [LEGO Dimensions Wiki](https://lego-dimensions.fandom.com/wiki/Toy_Tag) community
 
 Cemu is licensed under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/), and the changes in
-`lightfix.patch` are offered under the same license.
+`lightfix.patch` are offered under the same license, except the frame generation files
+(`src/Cafe/HW/Latte/Renderer/Vulkan/FrameGen`), which are GPL-3.0-or-later as stated in their headers. Because
+the APK combines that code with the rest of Cemu, the APK releases from build 34 on are distributed under the
+terms of the [GNU GPL 3.0](https://www.gnu.org/licenses/gpl-3.0.html), which MPL-2.0 allows as a secondary
+license. The complete source is SSimco's and the official Cemu commits named in each release plus `lightfix.patch`.
 
 You need your own legally obtained copies of your games. This repo does not provide games, keys, or game files.

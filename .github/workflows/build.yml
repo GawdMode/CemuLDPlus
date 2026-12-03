@@ -156,8 +156,9 @@ jobs:
             **Download:** `Cemu-LDPlus.apk` below. It installs as a separate app called **Cemu LD+** next to your regular Cemu, and as an update over Cemu Light Fix (saves and settings stay).
 
             - Higher resolutions (for example 1920x1080) work with the *LEGO Dimensions → Resolution* graphic pack. See the README.
+            - Frame generation with your own copy of Lossless Scaling (`Lossless.dll`): see *Frame generation* in the README.
             - Setup tips (game profile settings, volume boost, moving your save and shader cache): see the [README](https://github.com/${{ github.repository }}#readme).
             - Problems? Open an [Issue](https://github.com/${{ github.repository }}/issues) and attach your log (game list menu → **Share log file**).
 
-            Not affiliated with SSimco or the Cemu team. Based on SSimco/Cemu commit `${{ env.CEMU_COMMIT }}` merged with official Cemu commit `${{ env.UPSTREAM_COMMIT }}`, plus some changes ported from [Fractal](https://github.com/dfdx047/Fractal). Licensed under MPL-2.0.
+            Not affiliated with SSimco or the Cemu team. Based on SSimco/Cemu commit `${{ env.CEMU_COMMIT }}` merged with official Cemu commit `${{ env.UPSTREAM_COMMIT }}`, plus changes ported from [Fractal](https://github.com/dfdx047/Fractal) and [Cemu Plus](https://github.com/danielcamilo1/cemu-plus). The APK is distributed under GPL-3.0 (frame generation code from Eden and lsfg-vk); Cemu itself is MPL-2.0.
           files: out/*.apk
