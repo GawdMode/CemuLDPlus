@@ -1,4 +1,4 @@
-# Cemu LD+ for Android
+<h1 align="center"><img src="docs/logo.png" alt="Cemu LD+ for Android" width="640"></h1>
 
 An **unofficial** build of [SSimco's Cemu for Android](https://github.com/SSimco/Cemu) made for **LEGO Dimensions**:
 
